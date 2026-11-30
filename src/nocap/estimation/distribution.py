@@ -675,7 +675,7 @@ class DistributionEstimator:
 
 
 @overload
-def evaluate_probability_expression(
+def evaluate_probability_expression(  # noqa: D418
     expression: Expression,
     data: pd.DataFrame,
     *,
@@ -687,11 +687,10 @@ def evaluate_probability_expression(
     legendre_degree: int = 16,
 ) -> pd.DataFrame:
     """Return the discrete probability table for an expression."""
-    ...
 
 
 @overload
-def evaluate_probability_expression(
+def evaluate_probability_expression(  # noqa: D418
     expression: Expression,
     data: pd.DataFrame,
     *,
@@ -703,11 +702,10 @@ def evaluate_probability_expression(
     legendre_degree: int = 16,
 ) -> _CallableDensity:
     """Return a callable continuous density for an expression."""
-    ...
 
 
 @overload
-def evaluate_probability_expression(
+def evaluate_probability_expression(  # noqa: D418
     expression: Expression,
     data: pd.DataFrame,
     *,
@@ -719,7 +717,6 @@ def evaluate_probability_expression(
     legendre_degree: int = 16,
 ) -> pd.DataFrame | _CallableDensity:
     """Return the table or density selected by the requested mode."""
-    ...
 
 
 def evaluate_probability_expression(
