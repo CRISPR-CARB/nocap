@@ -518,7 +518,8 @@ def _factor_eval(
             [name for name in variables if name not in parents], inplace=True
         )
         if np.any(np.asarray(parent_marginal.values) <= 0):
-            raise DistributionEstimationError("conditional probability has a zero parent mass")
+            source = "fitted Bayesian network" if isinstance(backend, PgmpyDiscreteBackend) else "observed data"
+            raise DistributionEstimationError(f"conditional probability has a zero parent mass in {source}")
         factor.divide(parent_marginal, inplace=True)
         return factor
     if isinstance(expression, One):
@@ -1056,9 +1057,10 @@ def estimate_ate(
             raise TypeError(
                 f"Output of discrete probability evaluation should be dataframe not {type(evaluated)}."
             )
-        _validate_discrete_treatment_positivity(
-            expression, data, treatment_name, outcome_name, treatment_levels
-        )
+        if not isinstance(backend, PgmpyDiscreteBackend):
+            _validate_discrete_treatment_positivity(
+                expression, data, treatment_name, outcome_name, treatment_levels
+            )
         estimates: list[float] = []
         for level in treatment_levels:
             if treatment_name in evaluated:
