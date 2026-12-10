@@ -174,7 +174,7 @@ dependencies = [
     "tqdm",
     "y0 @ git+https://github.com/y0-causal-inference/y0.git@402-add-%CF%83-separation-single-door-criterion-for-linear-scm-coefficient-estimation-in-cyclic-directed-graphs",
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 readme = "README.md"
 license = {text = "MIT"}
 keywords = ["snekpack", "cookiecutter"]
@@ -209,6 +209,7 @@ boolean = [
     "biobalm==0.4.3",
     "anndata==0.12.6",
     "PyYAML==6.0.3",
+    "booleannet==2.0.5",
 ]
 tests = [
     "coverage",
