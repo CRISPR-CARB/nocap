@@ -115,8 +115,12 @@ def simulate_expression_treatment(
 
     latent_value, state_value, fold_change = _expression_treatment_values(config, treatment)
     _validate_expression_treatment_config(config, target, latent_value, state_value)
-    fixed_intervention_values = {target: latent_value} if latent_value is not None else {}
-    fixed_expression_state_values = {target: state_value} if state_value is not None else {}
+    fixed_intervention_values = dict(config.fixed_intervention_values)
+    fixed_expression_state_values = dict(config.fixed_expression_state_values)
+    if latent_value is not None:
+        fixed_intervention_values[target] = latent_value
+    if state_value is not None:
+        fixed_expression_state_values[target] = state_value
 
     intervention_config = SimulationConfig(
         **{
@@ -184,14 +188,9 @@ def _validate_expression_treatment_config(
     latent_value: float | None,
     state_value: bool | None,
 ) -> None:
-    """Reject configured interventions incompatible with a treatment request."""
+    """Reject configured interventions that conflict with the treatment target."""
     fixed_latent = config.fixed_intervention_values
     fixed_state = config.fixed_expression_state_values
-    other_nodes = (set(fixed_latent) | set(fixed_state)) - {target}
-    if other_nodes:
-        raise ValueError(
-            f"expression treatment config intervenes on other nodes: {sorted(other_nodes)}"
-        )
     if target in fixed_latent and (latent_value is None or fixed_latent[target] != latent_value):
         raise ValueError(
             "expression treatment conflicts with the configured latent intervention value"
