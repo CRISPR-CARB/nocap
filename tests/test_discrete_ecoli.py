@@ -109,9 +109,7 @@ def test_full_ecoli_background_discrete_smoke(monkeypatch: pytest.MonkeyPatch) -
     assert isinstance(result, pd.DataFrame)
     assert set(result.columns) == {"rpoS", "soxS", "prob"}
     assert len(result) == 4
-    assert set(map(tuple, result[["rpoS", "soxS"]].to_numpy())) == {
-        (0, 0), (0, 1), (1, 0), (1, 1)
-    }
+    assert set(map(tuple, result[["rpoS", "soxS"]].to_numpy())) == {(0, 0), (0, 1), (1, 0), (1, 1)}
     assert np.isfinite(result["prob"]).all()
     assert result["prob"].between(0, 1).all()
     treatment_masses = cast(pd.Series, result.groupby("rpoS")["prob"].sum())
@@ -123,9 +121,7 @@ def test_full_ecoli_background_discrete_smoke(monkeypatch: pytest.MonkeyPatch) -
     relevant = nx.ancestors(intervened, "soxS") | {"rpoS", "soxS"}
     truncated = DiscreteBayesianNetwork(intervened.subgraph(relevant).edges())
     truncated.add_nodes_from(relevant)
-    truncated.add_cpds(
-        *(cast(TabularCPD, intervened.get_cpds(node)).copy() for node in relevant)
-    )
+    truncated.add_cpds(*(cast(TabularCPD, intervened.get_cpds(node)).copy() for node in relevant))
     assert len(truncated) == 19  # 18 surviving CPDs plus the fixed treatment.
     assert truncated.check_model()
     inference = VariableElimination(truncated)
@@ -133,9 +129,7 @@ def test_full_ecoli_background_discrete_smoke(monkeypatch: pytest.MonkeyPatch) -
     for treatment in (0, 1):
         expected = cast(
             DiscreteFactor,
-            inference.query(
-                variables=["soxS"], evidence={"rpoS": treatment}, show_progress=False
-            ),
+            inference.query(variables=["soxS"], evidence={"rpoS": treatment}, show_progress=False),
         )
         for outcome in (0, 1):
             assert actual.loc[treatment, outcome] == pytest.approx(

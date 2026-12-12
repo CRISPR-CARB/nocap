@@ -100,8 +100,7 @@ def _empirical_joint(data: pd.DataFrame, names: tuple[str, ...]):
         key = key if isinstance(key, tuple) else (key,)
         try:
             indices = tuple(
-                _state_index(states, value)
-                for states, value in zip(state_names, key, strict=True)
+                _state_index(states, value) for states, value in zip(state_names, key, strict=True)
             )
         except (KeyError, TypeError) as error:
             raise ValueError("discrete variables must contain hashable state values") from error
@@ -146,7 +145,11 @@ class PgmpyDiscreteBackend:
         if inference_backend not in _PGMPY_INFERENCE_BACKENDS:
             choices = ", ".join(repr(name) for name in _PGMPY_INFERENCE_BACKENDS)
             raise ValueError(f"inference_backend must be one of {choices}")
-        if isinstance(latent_cardinality, bool) or not isinstance(latent_cardinality, int) or latent_cardinality < 1:
+        if (
+            isinstance(latent_cardinality, bool)
+            or not isinstance(latent_cardinality, int)
+            or latent_cardinality < 1
+        ):
             raise ValueError("latent_cardinality must be a positive integer")
         self.graph = graph
         self.acyclification_type: Literal["dag", "bidirected"] = acyclification_type
@@ -228,7 +231,10 @@ class PgmpyDiscreteBackend:
             if bool(column.isna().any()):
                 raise ValueError(f"observed graph column {name!r} contains missing values")
             states = pd.unique(column)
-            if any(not isinstance(state, (str, int, float, bool, np.bool_, np.number)) for state in states):
+            if any(
+                not isinstance(state, (str, int, float, bool, np.bool_, np.number))
+                for state in states
+            ):
                 raise ValueError(f"observed graph column {name!r} must contain scalar state names")
         observed_data = data.loc[:, name_values].copy()
         if self.method == "EM":
@@ -241,7 +247,11 @@ class PgmpyDiscreteBackend:
     def _acyclify(self, nx, observed_names: list[str]):
         """Acyclify the configured graph and verify its structure."""
         try:
-            acyclic = acyclification(self.graph, acyclification_type=self.acyclification_type, **self.acyclification_kwargs)
+            acyclic = acyclification(
+                self.graph,
+                acyclification_type=self.acyclification_type,
+                **self.acyclification_kwargs,
+            )
         except Exception as error:
             raise ValueError("failed to acyclify the configured mixed graph") from error
         directed = acyclic.directed
@@ -353,4 +363,6 @@ class PgmpyDiscreteBackend:
             result = inference.query(variables=list(names), show_progress=False, joint=True)
             return cast(Any, result)
         except Exception as error:
-            raise DistributionEstimationError(f"failed pgmpy query for variables {names!r}") from error
+            raise DistributionEstimationError(
+                f"failed pgmpy query for variables {names!r}"
+            ) from error

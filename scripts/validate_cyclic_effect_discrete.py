@@ -356,8 +356,7 @@ def main(argv: list[str] | None = None) -> None:
         mixed_graph = NxMixedGraph.from_edges(
             nodes=[Variable(node) for node in estimation_nodes],
             directed=[
-                (Variable(source), Variable(target))
-                for source, target in estimation_graph.edges
+                (Variable(source), Variable(target)) for source, target in estimation_graph.edges
             ],
         )
         estimator_kwargs = (
@@ -442,9 +441,7 @@ def main(argv: list[str] | None = None) -> None:
         },
         "mutilated_graph": {
             "nodes": list(estimation_nodes),
-            "edges": [
-                [str(source), str(target)] for source, target in estimation_graph.edges
-            ],
+            "edges": [[str(source), str(target)] for source, target in estimation_graph.edges],
         },
         "background_interventions": sorted(background_interventions),
         "background_intervention_values": {

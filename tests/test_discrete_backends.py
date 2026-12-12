@@ -241,7 +241,9 @@ def test_pgmpy_backend_rejects_unknown_inference_backend() -> None:
 def ancestral_backend():
     """Fit a nonuniform chain with named, nonbinary states and an isolated root."""
     nodes = [Variable(name) for name in ("A", "B", "C", "U")]
-    graph = NxMixedGraph.from_edges(nodes=nodes, directed=[(nodes[0], nodes[1]), (nodes[1], nodes[2])])
+    graph = NxMixedGraph.from_edges(
+        nodes=nodes, directed=[(nodes[0], nodes[1]), (nodes[1], nodes[2])]
+    )
     rows = []
     for a, b, c, u in product(("high", "low"), (2, 0, 1), (True, False), ("on", "off")):
         rows.extend([(a, b, c, u)] * (1 + b + (a == "high") + 2 * c))
@@ -268,7 +270,9 @@ class _DirectInferenceBackend:
         Fraction(P("A", "B", "C", "U"), P("U")),
         Product((Fraction(P("A", "B"), P("A")), Fraction(P("A", "B", "C"), P("A", "B")), P("A"))),
         Sum.safe(
-            Product((Fraction(P("A", "B"), P("A")), Fraction(P("A", "B", "C"), P("A", "B")), P("A"))),
+            Product(
+                (Fraction(P("A", "B"), P("A")), Fraction(P("A", "B", "C"), P("A", "B")), P("A"))
+            ),
             ["A", "B"],
         ),
         Sum.safe(Fraction(P("A", "B", "C"), P("A", "B")), ["A", "B"]),
@@ -296,7 +300,9 @@ def test_ancestral_ratios_match_direct_inference(ancestral_backend, expression, 
     monkeypatch.setattr(backend._inference, "query", reject_query)
     actual = _factor_eval(expression, data, backend)
     names = tuple(sorted(expected.variables))
-    pd.testing.assert_frame_equal(_factor_to_table(actual, names), _factor_to_table(expected, names))
+    pd.testing.assert_frame_equal(
+        _factor_to_table(actual, names), _factor_to_table(expected, names)
+    )
 
 
 @pytest.mark.parametrize(
@@ -325,7 +331,9 @@ def test_nonancestral_or_nonnested_ratios_fall_back(ancestral_backend, expressio
     actual = _factor_eval(expression, data, backend)
     assert queries
     names = tuple(sorted(expected.variables))
-    pd.testing.assert_frame_equal(_factor_to_table(actual, names), _factor_to_table(expected, names))
+    pd.testing.assert_frame_equal(
+        _factor_to_table(actual, names), _factor_to_table(expected, names)
+    )
 
 
 def test_ancestral_zero_mass_divisor_is_not_cancelled(ancestral_backend):
@@ -338,7 +346,9 @@ def test_ancestral_zero_mass_divisor_is_not_cancelled(ancestral_backend):
     actual = _factor_eval(expression, data, backend)
     expected = _factor_eval(expression, data, _DirectInferenceBackend(backend))
     names = tuple(sorted(expected.variables))
-    pd.testing.assert_frame_equal(_factor_to_table(actual, names), _factor_to_table(expected, names))
+    pd.testing.assert_frame_equal(
+        _factor_to_table(actual, names), _factor_to_table(expected, names)
+    )
 
 
 def test_ancestral_fallback_preserves_errors(ancestral_backend):
@@ -395,7 +405,9 @@ def test_long_chain_eliminates_before_multiplication(monkeypatch):
     actual = _factor_eval(expression, data, backend)
     assert scopes
     names = (nodes[0].name, nodes[-1].name)
-    pd.testing.assert_frame_equal(_factor_to_table(actual, names), _factor_to_table(expected, names))
+    pd.testing.assert_frame_equal(
+        _factor_to_table(actual, names), _factor_to_table(expected, names)
+    )
 
 
 def test_pgmpy_backend_accepts_numpy_boolean_states(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -409,7 +421,10 @@ def test_pgmpy_backend_accepts_numpy_boolean_states(monkeypatch: pytest.MonkeyPa
     graph = NxMixedGraph.from_edges(nodes=[x, y], directed=[(x, y)])
     data = pd.DataFrame({"X": [False, False, True, True], "Y": [False, True, True, True]})
 
-    result = cast(pd.DataFrame, evaluate_probability_expression(P("Y"), data, backend=PgmpyDiscreteBackend(graph)))
+    result = cast(
+        pd.DataFrame,
+        evaluate_probability_expression(P("Y"), data, backend=PgmpyDiscreteBackend(graph)),
+    )
 
     assert set(result["Y"]) == {False, True}
     assert result["prob"].sum() == pytest.approx(1.0)

@@ -471,9 +471,7 @@ def _factor_variables(factor: DiscreteFactor) -> tuple[str, ...]:
     return tuple(sorted(factor.variables))
 
 
-def _divide_factors(
-    numerator: DiscreteFactor, denominator: DiscreteFactor
-) -> DiscreteFactor:
+def _divide_factors(numerator: DiscreteFactor, denominator: DiscreteFactor) -> DiscreteFactor:
     """Use pgmpy's scope-aware division and reject infinity result."""
     extra_variables = set(denominator.variables) - set(numerator.variables)
     if extra_variables:
@@ -484,10 +482,7 @@ def _divide_factors(
                 denominator.cardinality[denominator.variables.index(name)] for name in variables
             ],
             values=np.ones(
-                [
-                    denominator.cardinality[denominator.variables.index(name)]
-                    for name in variables
-                ]
+                [denominator.cardinality[denominator.variables.index(name)] for name in variables]
             ),
             state_names={name: denominator.state_names[name] for name in variables},
         )
@@ -596,9 +591,7 @@ def _factorize_ancestral_marginal_fraction(
     counts = _ancestral_marginal_counts(expression, 1, model, divisors)
     if counts is None or not divisors:
         return None
-    divisor_cpds = {
-        node: cast("TabularCPD | None", model.get_cpds(node)) for node in divisors
-    }
+    divisor_cpds = {node: cast("TabularCPD | None", model.get_cpds(node)) for node in divisors}
     if any(cpd is None for cpd in divisor_cpds.values()):
         return None
     if any(np.any(np.asarray(cpd.values) <= 0) for cpd in divisor_cpds.values() if cpd is not None):
@@ -689,8 +682,14 @@ def _factor_eval(
             [name for name in variables if name not in parents], inplace=True
         )
         if np.any(np.asarray(parent_marginal.values) <= 0):
-            source = "fitted Bayesian network" if isinstance(backend, PgmpyDiscreteBackend) else "observed data"
-            raise DistributionEstimationError(f"conditional probability has a zero parent mass in {source}")
+            source = (
+                "fitted Bayesian network"
+                if isinstance(backend, PgmpyDiscreteBackend)
+                else "observed data"
+            )
+            raise DistributionEstimationError(
+                f"conditional probability has a zero parent mass in {source}"
+            )
         factor.divide(parent_marginal, inplace=True)
         return factor
     if isinstance(expression, One):
@@ -1267,7 +1266,10 @@ def estimate_ate(
             if name not in data:
                 raise ValueError(f"missing required columns: {[name]}")
             variable_values = data[name].to_numpy(dtype=float)
-            if not np.isfinite(variable_values).all() or variable_values.min() >= variable_values.max():
+            if (
+                not np.isfinite(variable_values).all()
+                or variable_values.min() >= variable_values.max()
+            ):
                 raise ValueError(f"continuous variable {name!r} must have finite variation")
             expression_bounds[name] = (float(variable_values.min()), float(variable_values.max()))
         evaluated = evaluate_probability_expression(

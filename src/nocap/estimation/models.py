@@ -59,6 +59,7 @@ class ContinuousBackend(Protocol):
         """Fit a KDE for the requested columns, optionally reusing a bandwidth."""
         ...
 
+
 @runtime_checkable
 class DiscreteBackend(Protocol):
     """Protocol used by the discrete recursive evaluator."""
