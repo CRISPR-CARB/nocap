@@ -199,17 +199,16 @@ def test_expression_treatment_validates_opt_in_target_kind_and_configuration():
         simulate_expression_treatment(scm, binary_config, "missing", "A")
     with pytest.raises(ValueError, match="treatment must be"):
         simulate_expression_treatment(scm, binary_config, "A", "B")
-    with pytest.raises(ValueError, match="other nodes"):
-        simulate_expression_treatment(
-            scm,
-            SimulationConfig(
-                n_samples=8,
-                use_binary_expression_state=True,
-                fixed_intervention_values={"B": 1.0},
-            ),
-            "A",
-            "A",
-        )
+    background_config = SimulationConfig(
+        n_samples=8,
+        use_binary_expression_state=True,
+        fixed_intervention_values={"B": 1.0},
+        fixed_expression_state_values={"B": False},
+    )
+    background_result = simulate_expression_treatment(scm, background_config, "A", "A")
+    np.testing.assert_array_equal(background_result.latent_log_expression[:, 1], 1.0)
+    np.testing.assert_array_equal(background_result.latent_expression_state[:, 1], False)
+    np.testing.assert_array_equal(background_result.umi_counts[:, 1], 0)
     with pytest.raises(ValueError, match="conflicts"):
         simulate_expression_treatment(
             scm,

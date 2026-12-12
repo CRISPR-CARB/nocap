@@ -20,6 +20,12 @@ Or provide a directed GraphML graph and choose its treatment and outcome:
     uv run python scripts/validate_cyclic_effect_discrete.py --graphml network.graphml \
         --treatment TF4 --outcome G1
 
+Fix background expression states with comma-separated assignments; use ``NODE=1``
+for ON and ``NODE=0`` for OFF. Identification uses the corresponding mutilated graph:
+
+    uv run python scripts/validate_cyclic_effect_discrete.py --demo small_network \
+        --background-intervention TF2=1,TF3=0
+
 The graph must encode an identifiable treatment-to-outcome query. Install the
 ``boolean`` optional dependencies to use scBoolSeq binarization.
 """
@@ -43,7 +49,7 @@ from nocap.estimation import (
     estimate_ate,
     evaluate_probability_expression,
 )
-from nocap.scm_model import build_synthetic_scm
+from nocap.scm_model import build_intervened_scm, build_synthetic_scm
 from nocap.simulation import (
     SimulationConfig,
     generate_paired_data_artifact,
@@ -134,6 +140,13 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--treatment", help="Treatment node (defaults to the demo's query)")
     parser.add_argument("--outcome", help="Outcome node (defaults to the demo's query)")
+    parser.add_argument(
+        "--background-intervention",
+        action="append",
+        default=[],
+        metavar="NODE=0|1[,NODE=0|1,...]",
+        help="Fix background nodes' binary expression states (comma-separated; repeatable)",
+    )
     parser.add_argument("--n-samples", type=int, default=10_000, help="Observational samples")
     parser.add_argument(
         "--treatment-samples", type=int, default=20_000, help="Samples per A/K intervention"
@@ -186,6 +199,29 @@ def main(argv: list[str] | None = None) -> None:
         parser.error(f"treatment {treatment!r} and outcome {outcome!r} must both be graph nodes")
     if treatment == outcome:
         parser.error("treatment and outcome must be different nodes")
+    background_values: dict[str, bool] = {}
+    for argument in args.background_intervention:
+        for assignment in argument.split(","):
+            if "=" not in assignment:
+                parser.error(
+                    "--background-intervention assignments must have the form NODE=0 or NODE=1"
+                )
+            node, raw_value = (part.strip() for part in assignment.split("=", maxsplit=1))
+            if not node or raw_value not in {"0", "1"}:
+                parser.error(
+                    "--background-intervention assignments must have the form NODE=0 or NODE=1"
+                )
+            if node in background_values:
+                parser.error(f"background intervention for {node!r} was specified more than once")
+            background_values[node] = raw_value == "1"
+    background_interventions = set(background_values)
+    unknown_background = background_interventions - set(graph.nodes)
+    if unknown_background:
+        parser.error(f"background interventions must be graph nodes: {sorted(unknown_background)}")
+    if background_interventions & {treatment}:
+        parser.error("background interventions must be disjoint from the treatment")
+    if background_interventions & {outcome}:
+        parser.error("background interventions must be disjoint from the outcome")
     try:
         import scboolseq  # noqa: F401
     except ImportError as error:
@@ -194,9 +230,10 @@ def main(argv: list[str] | None = None) -> None:
             "(for example: uv sync --extra boolean)."
         ) from error
 
+    original_graph = graph.copy()
     nodes = tuple(sorted(str(node) for node in graph.nodes))
     scm = build_synthetic_scm(
-        graph,
+        original_graph,
         nodes,
         missing_edge_rate=0.0,
         beta_med=args.beta_med,
@@ -205,9 +242,15 @@ def main(argv: list[str] | None = None) -> None:
         beta_abs_max=args.beta_abs_max,
         rng=np.random.default_rng(args.seed),
     ).scm
+    scm = build_intervened_scm(scm, sorted(background_interventions))
+    estimation_graph = original_graph.copy()
+    estimation_graph.remove_nodes_from(background_interventions)
+    estimation_nodes = tuple(sorted(str(node) for node in estimation_graph.nodes))
     config = SimulationConfig(
         n_samples=args.n_samples,
-        estimation_graph=graph,
+        estimation_graph=estimation_graph,
+        fixed_intervention_values=dict.fromkeys(background_interventions, 0.0),
+        fixed_expression_state_values=background_values,
         use_latent_expression_hat=False,
         use_umi_counts_as_observed_data=False,
         use_binary_expression_state=True,
@@ -224,7 +267,12 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     binary_data = artifact.binarized_view(config)
-    true_binary_state = artifact.latent_expression_state_view(config)
+    for node, value in background_values.items():
+        binary_data[node] = value
+    binary_data = binary_data.drop(columns=sorted(background_interventions))
+    true_binary_state = artifact.latent_expression_state_view(config).drop(
+        columns=sorted(background_interventions)
+    )
     outcome_index = scm.nodes.index(outcome)
     treatment_config = SimulationConfig(**{**config.__dict__, "n_samples": args.treatment_samples})
     treatment_states = {
@@ -255,6 +303,8 @@ def main(argv: list[str] | None = None) -> None:
             state.umi_counts, state.size_factors, scm.nodes
         )
         binarized = _binarize(treated_log_expression[treatment_type]).to_numpy().astype(bool)
+        for node, value in background_values.items():
+            binarized[:, scm.nodes.index(node)] = value
         latent = state.latent_expression_state
         treated_latent_fractions[treatment_type] = float(latent[:, outcome_index].mean())
         treated_binarized_fractions[treatment_type] = float(binarized[:, outcome_index].mean())
@@ -262,6 +312,8 @@ def main(argv: list[str] | None = None) -> None:
 
     pooled_log_expression = pd.concat(treated_log_expression, names=["treatment", "sample"])
     pooled_binary = _binarize(pooled_log_expression)
+    for node, value in background_values.items():
+        pooled_binary[node] = value
     for treatment_type, state in treatment_states.items():
         if state.latent_expression_state is None:
             raise RuntimeError("expression treatment did not produce binary latent truth")
@@ -295,18 +347,29 @@ def main(argv: list[str] | None = None) -> None:
         np.nan,
     ]
 
-    expression = identify_causal_query(graph, interventions={treatment}, outcomes={outcome})
+    expression = identify_causal_query(
+        estimation_graph, interventions={treatment}, outcomes={outcome}
+    )
     print(f"CyclicID Expression: {expression}")
     backend = None
     if args.discrete_backend == "pgmpy":
         mixed_graph = NxMixedGraph.from_edges(
-            nodes=[Variable(node) for node in nodes],
-            directed=[(Variable(source), Variable(target)) for source, target in graph.edges],
+            nodes=[Variable(node) for node in estimation_nodes],
+            directed=[
+                (Variable(source), Variable(target))
+                for source, target in estimation_graph.edges
+            ],
+        )
+        estimator_kwargs = (
+            {"prior_type": "dirichlet", "pseudo_counts": 1, "n_jobs": 1}
+            if args.pgmpy_method == "Bayesian"
+            else None
         )
         backend = PgmpyDiscreteBackend(
             mixed_graph,
             method=args.pgmpy_method,
             inference_backend=args.pgmpy_inference_backend,
+            estimator_kwargs=estimator_kwargs,
         )
     try:
         binary_ate = estimate_ate(
@@ -375,7 +438,17 @@ def main(argv: list[str] | None = None) -> None:
         "graphml": str(args.graphml) if args.graphml is not None else None,
         "graph": {
             "nodes": list(nodes),
-            "edges": [[str(source), str(target)] for source, target in graph.edges],
+            "edges": [[str(source), str(target)] for source, target in original_graph.edges],
+        },
+        "mutilated_graph": {
+            "nodes": list(estimation_nodes),
+            "edges": [
+                [str(source), str(target)] for source, target in estimation_graph.edges
+            ],
+        },
+        "background_interventions": sorted(background_interventions),
+        "background_intervention_values": {
+            node: int(value) for node, value in sorted(background_values.items())
         },
         "query": {"treatment": treatment, "outcome": outcome},
         "discrete_backend": args.discrete_backend,
@@ -405,7 +478,15 @@ def main(argv: list[str] | None = None) -> None:
     }
     output_path.write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
 
-    print(f"Graph: {graph.number_of_nodes()} nodes, {graph.number_of_edges()} edges")
+    print(
+        f"Mutilated graph: {estimation_graph.number_of_nodes()} nodes, "
+        f"{estimation_graph.number_of_edges()} edges"
+    )
+    if background_interventions:
+        rendered = ", ".join(
+            f"{node}={int(value)}" for node, value in sorted(background_values.items())
+        )
+        print(f"Background interventions: {rendered}")
     print(f"Query: {treatment} -> {outcome}")
     print("\nA/K treatment binarization diagnostics:")
     print(treated_comparison.to_string(float_format=lambda value: f"{value:.4f}"))
