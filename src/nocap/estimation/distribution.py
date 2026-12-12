@@ -7,9 +7,11 @@ implementation and makes analytic projection explicit.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
+from math import prod
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, overload
 
@@ -40,7 +42,8 @@ from .models import (
 from .profiler import EstimationProfiler
 
 if TYPE_CHECKING:
-    from pgmpy.factors.discrete import DiscreteFactor
+    from pgmpy.factors.discrete import DiscreteFactor, TabularCPD
+    from pgmpy.models import DiscreteBayesianNetwork
 
 __all__ = [
     "ContinuousBackend",
@@ -502,10 +505,178 @@ def _scalar_factor(value: float) -> DiscreteFactor:
     return DiscreteFactor([], [], np.asarray(float(value)))
 
 
+def _ancestral_marginal_counts(
+    expression: Expression,
+    sign: int,
+    model: DiscreteBayesianNetwork,
+    divisors: set[str],
+) -> Counter[str] | None:
+    """Expand ancestral marginals, tracking CPTs whose support division needs."""
+    if isinstance(expression, One):
+        return Counter()
+    if isinstance(expression, Fraction):
+        numerator = _ancestral_marginal_counts(expression.numerator, 1, model, divisors)
+        denominator = _ancestral_marginal_counts(expression.denominator, 1, model, divisors)
+        if numerator is None or denominator is None:
+            return None
+        divisors.update(node for node, count in denominator.items() if count > 0)
+        numerator.subtract(denominator)
+        # For single marginals this is precisely the nesting condition T <= S.
+        # For products it verifies that every denominator CPT can be cancelled.
+        if any(count < 0 for count in numerator.values()):
+            return None
+        return Counter({node: sign * count for node, count in numerator.items()})
+    terms = expression.expressions if isinstance(expression, Product) else (expression,)
+    counts: Counter[str] = Counter()
+    for term in terms:
+        if isinstance(term, (Product, Fraction, One)):
+            nested = _ancestral_marginal_counts(term, sign, model, divisors)
+            if nested is None:
+                return None
+            counts.update(nested)
+            continue
+        if not isinstance(term, Probability) or term.parents:
+            return None
+        children = set(_names(term.children))
+        if not children:
+            return None
+        for node in children:
+            if node not in model:
+                return None
+            cpd = cast("TabularCPD | None", model.get_cpds(node))
+            if cpd is None or not (set(cpd.variables) - {node}) <= children:
+                return None
+            counts[node] += sign
+    return counts
+
+
+def _multiply_factors(factors: list[DiscreteFactor]) -> DiscreteFactor:
+    """Multiply a non-empty list of discrete factors in place-efficient order."""
+    factors = sorted(factors, key=lambda factor: len(factor.variables))
+    result = factors[0].copy()
+    for factor in factors[1:]:
+        result.product(factor, inplace=True)
+    return result
+
+
+def _factorize_ancestral_marginal_fraction(
+    expression: Expression,
+    data: pd.DataFrame,
+    backend: PgmpyDiscreteBackend,
+    required_axes: frozenset[str] = frozenset(),
+) -> DiscreteFactor | None:
+    """Evaluate products of nested ancestral ratios through local BN CPTs.
+
+    For an ancestral node set, its marginal joint is the product of its local
+    CPTs. Expanding both sides before cancellation avoids asking pgmpy to build
+    the very large joint marginals emitted by identification algorithms.
+    Thus P(S) / P(T) = P(S - T | T) for nested ancestral sets. Products
+    are expanded before multiplication, and sums use cardinality-weighted
+    minimum-scope bucket elimination. This is a heuristic, not a treewidth
+    bound; the surviving output itself may still be large.
+
+    Zero-mass divisors and unsupported expression shapes fall back to the
+    general evaluator: cancelling a zero CPT would change its 0/0 semantics.
+    As in the original summed-ratio optimization, irrelevant cancelled axes
+    are implicit constants rather than a materialized Cartesian product.
+    """
+    if not isinstance(expression, (Sum, Fraction, Product)):
+        return None
+    if backend.model is None:
+        backend.fit_network(data)
+    model = backend.model
+    if model is None:
+        return None
+    summed = isinstance(expression, Sum)
+    ranges: set[str] = set()
+    while isinstance(expression, Sum):
+        ranges.update(variable.name for variable in expression.ranges)
+        expression = expression.expression
+    divisors: set[str] = set()
+    counts = _ancestral_marginal_counts(expression, 1, model, divisors)
+    if counts is None or not divisors:
+        return None
+    divisor_cpds = {
+        node: cast("TabularCPD | None", model.get_cpds(node)) for node in divisors
+    }
+    if any(cpd is None for cpd in divisor_cpds.values()):
+        return None
+    if any(np.any(np.asarray(cpd.values) <= 0) for cpd in divisor_cpds.values() if cpd is not None):
+        return None
+
+    factors: list[DiscreteFactor] = []
+    for node, count in counts.items():
+        cpd = cast("TabularCPD | None", model.get_cpds(node))
+        if cpd is None:
+            return None
+        factors.extend(cpd.to_factor() for _ in range(count))
+
+    # An axis cancelled out of every CPT is still counted if explicitly summed.
+    scope = set().union(*(factor.variables for factor in factors))
+    preserved = (counts.keys() if not summed else required_axes - ranges) - scope
+    if preserved:
+        from pgmpy.factors.discrete import DiscreteFactor
+
+        # Unsummed ratios still expose their original conditioning axes, even
+        # when constant. Summed ratios also retain axes needed by enclosing sums.
+        for variable in preserved & counts.keys():
+            cpd = cast("TabularCPD | None", model.get_cpds(variable))
+            if cpd is None or cpd.variable_card is None:
+                return None
+            cardinality = int(cpd.variable_card)
+            factors.append(
+                DiscreteFactor(
+                    [variable],
+                    [cardinality],
+                    np.ones(cardinality),
+                    state_names={variable: cpd.state_names[variable]},
+                )
+            )
+    for variable in ranges - scope:
+        if variable in counts:
+            cpd = cast("TabularCPD | None", model.get_cpds(variable))
+            if cpd is None or cpd.variable_card is None:
+                return None
+            factors.append(_scalar_factor(float(cpd.variable_card)))
+    ranges.intersection_update(scope)
+    while True:
+        candidates = []
+        for variable in ranges:
+            bucket = [factor for factor in factors if variable in factor.variables]
+            scope = set().union(*(factor.variables for factor in bucket))
+            cardinalities = []
+            for node in scope:
+                cpd = cast("TabularCPD | None", model.get_cpds(node))
+                if cpd is None or cpd.variable_card is None:
+                    return None
+                cardinalities.append(int(cpd.variable_card))
+            size = prod(cardinalities)
+            candidates.append(((size, len(scope), len(bucket), variable), variable, bucket))
+        if not candidates:
+            break
+        _, variable, bucket = min(candidates, key=lambda item: item[0])
+        factors = [factor for factor in factors if variable not in factor.variables]
+        combined = _multiply_factors(bucket)
+        combined.marginalize([variable], inplace=True)
+        factors.append(combined)
+        ranges.remove(variable)
+
+    if not factors:
+        return _scalar_factor(1.0)
+    return _multiply_factors(factors)
+
+
 def _factor_eval(
-    expression: Expression, data: pd.DataFrame, backend: DiscreteBackend
+    expression: Expression,
+    data: pd.DataFrame,
+    backend: DiscreteBackend,
+    required_axes: frozenset[str] = frozenset(),
 ) -> DiscreteFactor:
     """Recursively evaluate an expression using discrete factors."""
+    if isinstance(backend, PgmpyDiscreteBackend):
+        factored = _factorize_ancestral_marginal_fraction(expression, data, backend, required_axes)
+        if factored is not None:
+            return factored
     if isinstance(expression, Probability):
         children = _names(expression.children)
         parents = _names(expression.parents)
@@ -529,15 +700,20 @@ def _factor_eval(
     if isinstance(expression, Product):
         result = _scalar_factor(1.0)
         for item in expression.expressions:
-            result.product(_factor_eval(item, data, backend), inplace=True)
+            result.product(_factor_eval(item, data, backend, required_axes), inplace=True)
         return result
     if isinstance(expression, Fraction):
-        numerator = _factor_eval(expression.numerator, data, backend)
-        denominator = _factor_eval(expression.denominator, data, backend)
+        numerator = _factor_eval(expression.numerator, data, backend, required_axes)
+        denominator = _factor_eval(expression.denominator, data, backend, required_axes)
         result = _divide_factors(numerator, denominator)
         return result
     if isinstance(expression, Sum):
-        factor = _factor_eval(expression.expression, data, backend)
+        factor = _factor_eval(
+            expression.expression,
+            data,
+            backend,
+            required_axes | frozenset(variable.name for variable in expression.ranges),
+        )
         ranges = [
             variable.name for variable in expression.ranges if variable.name in factor.variables
         ]

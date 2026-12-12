@@ -15,6 +15,7 @@ from .models import DistributionEstimationError
 
 if TYPE_CHECKING:
     from pgmpy.factors.discrete import DiscreteFactor
+    from pgmpy.models import DiscreteBayesianNetwork
 
 __all__ = ["PgmpyDiscreteBackend", "PluginDiscreteBackend"]
 
@@ -36,7 +37,7 @@ def _factor_type():
 def _state_index(states: Sequence[object], value: object) -> int:
     """Locate a state while treating missing values as one discrete level."""
     for index, state in enumerate(states):
-        if bool(np.asarray(pd.isna(state)).all()) and bool(np.asarray(pd.isna(value)).all()):
+        if bool(np.asarray(pd.isna(state)).all()) and bool(np.asarray(pd.isna(value)).all()):  # type: ignore
             return index
         try:
             if state == value:
@@ -148,13 +149,13 @@ class PgmpyDiscreteBackend:
         if isinstance(latent_cardinality, bool) or not isinstance(latent_cardinality, int) or latent_cardinality < 1:
             raise ValueError("latent_cardinality must be a positive integer")
         self.graph = graph
-        self.acyclification_type = acyclification_type
+        self.acyclification_type: Literal["dag", "bidirected"] = acyclification_type
         self.method = method
         self.inference_backend = inference_backend
         self.estimator_kwargs = dict(estimator_kwargs or {})
         self.acyclification_kwargs = dict(acyclification_kwargs or {})
         self.latent_cardinality = latent_cardinality
-        self.model: Any = None
+        self.model: DiscreteBayesianNetwork | None = None
         self._inference: Any = None
 
     def fit_network(self, data: pd.DataFrame) -> None:
@@ -173,10 +174,16 @@ class PgmpyDiscreteBackend:
         self._fit_model(model, observed_data, state_names, latent_cards, estimator)
 
         self.model = model
-        inference_class = getattr(
-            pgmpy_inference, _PGMPY_INFERENCE_BACKENDS[self.inference_backend]
-        )
-        self._inference = inference_class(model)
+        if self.inference_backend == "variable_elimination":
+            inference_class = getattr(
+                pgmpy_inference, _PGMPY_INFERENCE_BACKENDS[self.inference_backend]
+            )
+            self._inference = inference_class(model)
+        else:
+            # BeliefPropagation constructs a junction tree eagerly. Defer that
+            # potentially expensive work until a query actually needs inference;
+            # CPD-factorized expression evaluation uses the fitted model directly.
+            self._inference = None
 
     @staticmethod
     def _load_acyclification():
@@ -316,19 +323,33 @@ class PgmpyDiscreteBackend:
             raise ValueError("failed to fit or validate pgmpy discrete Bayesian network") from error
 
     def fit(self, data: pd.DataFrame, variables: Sequence[str]) -> DiscreteFactor:
-        """Query a joint factor from the fitted full Bayesian network."""
-        if self._inference is None:
+        """Query the requested factor from the fitted full Bayesian network.
+
+        Use pgmpy's separate-marginal result for singleton queries. Multi-variable
+        probability leaves require their joint factor and must remain joint queries.
+        """
+        if self.model is None:
             self.fit_network(data)
         names = tuple(variables)
         if not names:
             return _factor_type()([], [], np.asarray(1.0))
+        if self.model is None:
+            raise DistributionEstimationError("pgmpy model was not fitted")
         missing = set(names) - set(self.model.nodes())
         if missing:
             raise ValueError(f"requested variables are missing from pgmpy model: {sorted(missing)}")
         try:
             inference = self._inference
             if inference is None:
-                raise DistributionEstimationError("pgmpy inference model was not fitted")
+                _, pgmpy_inference, _, _ = self._load_pgmpy()
+                inference_class = getattr(
+                    pgmpy_inference, _PGMPY_INFERENCE_BACKENDS[self.inference_backend]
+                )
+                inference = inference_class(self.model)
+                self._inference = inference
+            if len(names) == 1:
+                result = inference.query(variables=list(names), show_progress=False, joint=False)
+                return cast(Any, result[names[0]])
             result = inference.query(variables=list(names), show_progress=False, joint=True)
             return cast(Any, result)
         except Exception as error:
