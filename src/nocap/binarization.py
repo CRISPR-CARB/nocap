@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from os import PathLike
 from pathlib import Path
-from typing import Any, Literal, TypeAlias
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -14,8 +14,8 @@ from scboolseq import scBoolSeq
 from scipy.sparse import csr_matrix
 
 UnknownState = Literal["keep", "off", "on", "error"]
-ExpressionMatrix: TypeAlias = pd.DataFrame | ArrayLike
-BinaryMatrix: TypeAlias = pd.DataFrame | NDArray[np.float64]
+type ExpressionMatrix = pd.DataFrame | ArrayLike
+type BinaryMatrix = pd.DataFrame | NDArray[np.float64]
 
 
 def _expression_frame(expression: ExpressionMatrix) -> tuple[pd.DataFrame, bool]:
@@ -163,7 +163,7 @@ def binarize_anndata(
         return_binarizer=return_binarizer,
     )
     binarizer = None
-    if return_binarizer and isinstance(binary_result, tuple):
+    if isinstance(binary_result, tuple):
         binary, binarizer = binary_result
     else:
         binary = binary_result
@@ -205,7 +205,7 @@ def binarize_h5ad(
         copy=False,
     )
     binarizer = None
-    if return_binarizer and isinstance(result, tuple):
+    if isinstance(result, tuple):
         result, binarizer = result
     if isinstance(result, AnnData):
         if output_path is not None:
